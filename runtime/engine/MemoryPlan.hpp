@@ -213,7 +213,8 @@ struct EngineMemoryPolicy {
   // recommendedMaxWorkingSetSize already describes Metal's performance-safe
   // working set. Keep only a small runtime/measurement margin below it; the
   // separate host reserve below protects the rest of unified memory.
-  static constexpr uint64_t minimumWorkingSetMarginBytes = 1 * kGiB;
+  // 16 GB Mac optimization (Issue #1033): 512 MiB working-set margin.
+  static constexpr uint64_t minimumWorkingSetMarginBytes = 512 * kMiB;
   static constexpr uint32_t workingSetMarginPercent = 2;
 
   [[nodiscard]] static constexpr uint64_t

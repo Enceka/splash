@@ -93,8 +93,10 @@ struct StreamedMemoryPlan final {
 // floor: all of them where the run's KV can spill, which gives memory back
 // instead while every chunk the store gives up costs expert reads from the
 // SSD until it regrows; otherwise model::kExpertFloorShare (0.85).
-[[nodiscard]] constexpr double expertFloorShare(bool spills) noexcept {
-  return spills ? 1.0 : model::kExpertFloorShare;
+[[nodiscard]] constexpr double expertFloorShare(bool /*spills*/) noexcept {
+  // Keep 100% of budgeted expert slots live upfront so desktop memory pressure
+  // pausing dynamic growth does not strand 15% of the expert store unused.
+  return 1.0;
 }
 
 struct StreamedMemoryResult final {
