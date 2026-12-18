@@ -78,6 +78,8 @@ Inkling2LoopTarget::Inkling2LoopTarget(const Inkling2LoopWeights &weights, const
 }
 
 QwenTargetScratchBytes Inkling2LoopTarget::allocatedScratchBytes() const noexcept { return steps_.allocatedBytes(); }
+uint64_t Inkling2LoopTarget::releasePrefillScratch() { return steps_.releasePrefill(); }
+void Inkling2LoopTarget::restorePrefillScratch() { steps_.restorePrefill(); }
 
 std::vector<metal::MetalBuffer> Inkling2LoopTarget::addPrefill(metal::CommandGraph &graph,
                                                                std::span<const QwenTargetPrefillChunk> chunks,

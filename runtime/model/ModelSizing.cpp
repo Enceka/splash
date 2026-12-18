@@ -113,7 +113,12 @@ StreamableWeights streamableWeights(const std::filesystem::path &root, const Mod
         std::visit([](const auto &layout) { return loraTargetShapes(layout); }, descriptor.target));
   // The tower's image as its source writes it: an Inkling mmproj's Q8_0
   // projections make its image 329 MiB against the BF16 one's 610.
-  if (const auto vision = planVisionLoader(root, descriptor)) result.loadedBytes += vision->image().bytes;
+  // When routed experts stream, vision weights load elastically on demand and
+  // are released immediately after image encoding, so they do not occupy
+  // fixed resident weight memory.
+  if (!result.expertBytes) {
+    if (const auto vision = planVisionLoader(root, descriptor)) result.loadedBytes += vision->image().bytes;
+  }
   return result;
 }
 

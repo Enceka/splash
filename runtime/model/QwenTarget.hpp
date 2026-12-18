@@ -516,6 +516,8 @@ public:
 
   // The step scratch the target allocated itself (qwenTargetScratchBytes).
   [[nodiscard]] virtual QwenTargetScratchBytes allocatedScratchBytes() const noexcept;
+  virtual uint64_t releasePrefillScratch() { return 0; }
+  virtual void restorePrefillScratch() {}
 
   [[nodiscard]] const ops::Projection &
   vocabularyProjection() const noexcept;

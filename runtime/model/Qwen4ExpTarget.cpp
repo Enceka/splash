@@ -127,6 +127,8 @@ Qwen4ExpTarget::Qwen4ExpTarget(const Qwen4ExpWeights &weights, const QwenTargetG
 }
 
 QwenTargetScratchBytes Qwen4ExpTarget::allocatedScratchBytes() const noexcept { return steps_.allocatedBytes(); }
+uint64_t Qwen4ExpTarget::releasePrefillScratch() { return steps_.releasePrefill(); }
+void Qwen4ExpTarget::restorePrefillScratch() { steps_.restorePrefill(); }
 
 std::vector<uint32_t> Qwen4ExpTarget::verifyTableRows(const ops::LaneRows &rows) const {
   return steps_.verifyPleRows(rows);

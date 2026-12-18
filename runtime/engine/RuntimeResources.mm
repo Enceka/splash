@@ -532,7 +532,7 @@ std::string startMemoryRefusal(std::string_view why) {
 void requireLoadedModel(const model::LoadedModel &loaded) {
   if (!loaded.targetActualAllocatedBytes() ||
       !loaded.draft.actualAllocatedBytes ||
-      (loaded.descriptor.hasVision() && !loaded.vision.actualAllocatedBytes) ||
+      (loaded.descriptor.hasVision() && !loaded.elasticVision && !loaded.vision.actualAllocatedBytes) ||
       loaded.manifestFingerprintSha256.empty() ||
       loaded.targetManifestFingerprint().empty()) {
     throw std::invalid_argument(
@@ -827,7 +827,7 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
   // whose K/V spills, which only a block-sparse target with a spillable
   // layout may have.
   const bool kvMaySpill = config.model.capabilities.sparseKv && kvLayout.spillable();
-  std::array<std::array<uint64_t, 2>, 2> arenaBytes{}, spillArenaBytes{};
+  std::array<std::array<uint64_t, 2>, 2> arenaBytes{}, spillArenaBytes{}, sharedPrefillArenaBytes{};
   // The arenas' lanes, the start's (the default's where a start compares what
   // its lanes cost, below), and the target's geometry that plans them.
   uint32_t lanes = config.lanes;
@@ -932,7 +932,11 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
         const uint64_t tableRowBytes = table ? streamable.tableRowBytes : 0;
         for (const bool experts : {false, true}) {
           model::StreamedParts parts{.experts = experts && streamable.expertBytes, .tableRowBytes = tableRowBytes};
-          arenaBytes[experts][table] = arenas(parts);
+          const model::ModelMemoryPlan streamed = model::plannedRuntimeMemory(
+              config.model, target, operators, config.kvFormat, config.stateFormat, parts, lanes, sharded);
+          arenaBytes[experts][table] =
+              streamed.sharedPrefillPlannedAllocatedBytes + streamed.sharedDecodePlannedAllocatedBytes;
+          sharedPrefillArenaBytes[experts][table] = streamed.sharedPrefillPlannedAllocatedBytes;
           parts.kv = true;
           if (kvMaySpill) spillArenaBytes[experts][table] = arenas(parts);
         }
@@ -946,10 +950,24 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
   // The stores the plan gives the parts: the routed experts' store at its
   // cap, which starts at its floor.
   const auto storesOf = [&](const StreamedMemoryPlan &plan) {
+    uint64_t expertCap = plan.expertBytes;
+    uint64_t expertFloor = plan.expertFloorBytes;
+    // Tier-3 time-sharing: when streaming experts, reserve extra elastic chunks
+    // equal to PrefillArena (minus 64 MiB rounding cushion). Those chunks start
+    // released (0 bytes) while PrefillArena is resident, and expand during decode
+    // once PrefillArena releases its ~1.2 GiB buffer.
+    if (plan.expertBytes > 0 && !plan.expertFloorBytes) {
+      const uint64_t prefillBytes = sharedPrefillArenaBytes[true][plan.tableBytes != 0];
+      if (prefillBytes > (128ULL << 20)) {
+        const uint64_t extra = prefillBytes - (64ULL << 20);
+        expertFloor = plan.expertBytes;
+        expertCap = std::min(streamable.expertBytes, plan.expertBytes + extra);
+      }
+    }
     return model::ModelLoadOptions{.streamedTableBytes = plan.tableBytes,
                                    .tableFileCache = config.pleFileCache,
-                                   .expertMemoryBytes = plan.expertBytes,
-                                   .expertFloorBytes = plan.expertFloorBytes,
+                                   .expertMemoryBytes = expertCap,
+                                   .expertFloorBytes = expertFloor,
                                    .expertFloorShare = plan.expertFloorShare,
                                    .readers = readers,
                                    .weights = config.weights};
@@ -1090,7 +1108,8 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
                         : StreamedSetting{StreamedSetting::Mode::Off, 0};
     };
     const StreamedMemoryResult streamed = streamedPlan(
-        asLoaded(loadOptions.expertMemoryBytes), asLoaded(loadOptions.streamedTableBytes),
+        asLoaded(loadOptions.expertFloorBytes ? loadOptions.expertFloorBytes : loadOptions.expertMemoryBytes),
+        asLoaded(loadOptions.streamedTableBytes),
         stagingBytes, aneFfnBytes);
     ModelMemoryFootprint footprint{
         loaded.targetActualAllocatedBytes(),
@@ -1139,7 +1158,9 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
   const auto ready = [&] {
     if (const model::ExpertStore *store = loaded.expertStore()) {
       const model::ExpertStoreStats stats = store->stats();
-      hostHeldBackBytes = stats.capBytes - stats.liveBytes;
+      // Time-shared elastic chunks above floorBytes borrow PrefillArena's budget
+      // exclusively during decode, so they are not extra held-back memory.
+      hostHeldBackBytes = loadOptions.expertFloorBytes ? 0 : (stats.capBytes - stats.liveBytes);
     }
     if (model::SparseRowStore *table = loaded.streamedTable())
       table->commit();

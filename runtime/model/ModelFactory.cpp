@@ -169,9 +169,18 @@ LoadedModel loadModel(metal::MetalBackend &backend,
     static_cast<void>(loraAdapterBytes(root / "lora", *result.descriptor.lora,
                                        std::visit([](const auto &layout) { return loraTargetShapes(layout); },
                                                   result.descriptor.target)));
+  if (vision && options.expertMemoryBytes > 0) {
+    result.visionImages = std::make_shared<WeightImages>(backend, result.descriptor.sourceIdentity);
+    result.vision = loadVisionWeights(backend, *result.visionImages, vision.get());
+    result.visionImages->release();
+    result.vision.actualAllocatedBytes = 0;
+    result.elasticVision = true;
+  }
   result.target = loadTarget(backend, images, root, result.descriptor, options);
   result.draft = loadDFlashDraftWeights(backend, draft, result.descriptor.draft);
-  result.vision = loadVisionWeights(backend, images, vision.get());
+  if (!result.elasticVision) {
+    result.vision = loadVisionWeights(backend, images, vision.get());
+  }
 
   std::vector<WeightFileRecord> records(result.targetFiles().begin(),
                                         result.targetFiles().end());

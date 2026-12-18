@@ -2975,6 +2975,10 @@ void MetalBackend::beginServing() noexcept {
     impl_->serving.store(true, std::memory_order_relaxed);
 }
 
+bool MetalBackend::serving() const noexcept {
+    return impl_->serving.load(std::memory_order_relaxed);
+}
+
 uint64_t MetalBackend::pipelinesCreatedWhileServing() const noexcept {
     return impl_->pipelinesWhileServing.load(std::memory_order_relaxed);
 }

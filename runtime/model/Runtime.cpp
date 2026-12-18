@@ -17,6 +17,7 @@
 #include "model/SpilledKvReads.hpp"
 #include "model/StepCosts.hpp"
 #include "model/VerifyBudget.hpp"
+#include "model/WeightImages.hpp"
 #include "model/WorkFormulas.hpp"
 
 #include "metal/CommandGraph.hpp"
@@ -43,6 +44,7 @@
 #include <iomanip>
 #include <iterator>
 #include <limits>
+#include <thread>
 #include <list>
 #include <numeric>
 #include <optional>
@@ -922,8 +924,16 @@ struct Runtime::Impl {
     forgetStepCosts = std::move(value.forgetStepCosts);
     if (states.stagingState().currentBytes)
       pools.push_back(&stateStagingPool);
-    if (ExpertStore *store = model.expertStore())
-      pools.push_back(&expertPool.emplace(*store));
+    if (ExpertStore *store = model.expertStore()) {
+      const ExpertStoreStats st = store->stats();
+      if (st.capBytes > st.floorBytes && prefillArena) {
+        // Time-shared with PrefillArena: Runtime manages grow/shrink exclusively
+        // on Prefill <-> Decode transitions so MemoryGovernor never overlaps them.
+        prefillArena->setTimeShared(true);
+      } else {
+        pools.push_back(&expertPool.emplace(*store));
+      }
+    }
     if (blockCache) {
       pools.push_back(&hotBlocksPool.emplace(*blockCache));
       pools.push_back(&stagingPool);
@@ -1313,6 +1323,50 @@ struct Runtime::Impl {
                          : bytes;
   }
 
+  void enterDecodeMode() {
+    if (!backend.serving() || !prefillArena || !prefillArena->timeShared() || prefillArena->released())
+      return;
+    ExpertStore *store = model.expertStore();
+    if (!store || backend.commandInFlight() || replyDraft)
+      return;
+    const uint64_t freed = prefillArena->release(backend) + targetModel->releasePrefillScratch();
+    while (true) {
+      const ExpertStoreStats before = store->stats();
+      if (before.chunks >= before.capChunks)
+        break;
+      const metal::AllocationResult res = store->growTowardCap(metal::admittedWithin);
+      if (!res || store->stats().chunks <= before.chunks)
+        break;
+    }
+    const ExpertStoreStats after = store->stats();
+    logLine("Time-shared PrefillArena -> ExpertStore: released ", freed >> 20, " MiB prefill, ",
+            after.chunks, "/", after.capChunks, " expert chunks live (", after.slots, " slots, ",
+            after.liveBytes >> 20, " MiB).");
+  }
+
+  void enterPrefillMode() {
+    if (!prefillArena || !prefillArena->released())
+      return;
+    dropDraftAhead();
+    if (ExpertStore *store = model.expertStore())
+      static_cast<void>(store->releaseToFloor());
+    prefillArena->restore(backend);
+    targetModel->restorePrefillScratch();
+  }
+
+  void ensureVisionWeightsLoaded() {
+    if (!model.visionImages || !model.visionImages->released())
+      return;
+    while (model.visionImages->released()) {
+      if (model.visionImages->writing()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        continue;
+      }
+      if (model.visionImages->restore(metal::admittedWithin))
+        break;
+    }
+  }
+
   // No image waits for its encode, so the vision arena can go.
   [[nodiscard]] bool visionIdle() const noexcept {
     return std::ranges::none_of(imageRows, [](const auto &entry) {
@@ -1344,6 +1398,7 @@ struct Runtime::Impl {
       if (!rows.encoded && !rows.encoding) {
         if (!vision)
           throw std::logic_error("image request has no vision encoder");
+        ensureVisionWeightsLoaded();
         vision->encode(encodes, image.span.grid(), rows.pixels, rows.embeddings);
         rows.encoding = true;
         ++counters.imageEncodes;
@@ -4135,6 +4190,7 @@ Runtime::prefillAsync(const BatchPlan &plan,
                       std::function<void()> completion) {
   impl_->requireCommand(plan, items);
   validatePlan(plan, items, WorkKind::Prefill);
+  impl_->enterPrefillMode();
   impl_->replyDraft.reset();
   if (plan.decodeStage != DecodeStage::Regular) {
     throw std::invalid_argument("Qwen prefill cannot resume a mask plan");
@@ -4374,14 +4430,21 @@ Runtime::prefillAsync(const BatchPlan &plan,
         if (image.rows && image.rows->encoding)
           image.rows->encoding = false;
     }
+    if (impl->model.visionImages && !impl->model.visionImages->released() && impl->visionIdle()) {
+      impl->model.visionImages->release();
+    }
     impl->counters.lastPrefillWallSeconds = timing.wallSeconds;
     impl->counters.totalPrefillWallSeconds += timing.wallSeconds;
     impl->counters.lastPrefillGpuSeconds = timing.gpuSeconds;
     impl->counters.totalPrefillGpuSeconds += timing.gpuSeconds;
     return results;
   };
+  const bool releaseVisionAfterEncode = !encodes.empty();
   const auto submit = [impl, graph = std::make_shared<CommandGraph>(std::move(graph)),
-                       completion](const CommandTiming &) {
+                       completion, releaseVisionAfterEncode](const CommandTiming &) {
+    if (releaseVisionAfterEncode && impl->model.visionImages && !impl->model.visionImages->released()) {
+      impl->model.visionImages->release();
+    }
     return impl->aneFfn ? impl->aneFfn->commit(*graph, completion)
                         : impl->backend.submitCommandAsync(graph->command(), completion);
   };
@@ -4425,6 +4488,7 @@ Runtime::decodeAsync(const BatchPlan &plan,
   const auto planned = AwakeClock::now();
   impl_->requireCommand(plan, items);
   validatePlan(plan, items, WorkKind::Decode);
+  impl_->enterDecodeMode();
   if (plan.decodeStage != DecodeStage::Regular) {
     impl_->dropDraftAhead();
     return impl_->submitInitialSelection(items, std::move(completion));
@@ -4972,7 +5036,7 @@ WarmupStepResult Runtime::warmupPrefill(uint32_t rows) {
     // image created its tower's pipelines while serving. So each prefill
     // warmup of a model with vision also creates, encoding none, those an
     // image of any size encodes with.
-    if (impl_->model.descriptor.hasVision())
+    if (impl_->model.descriptor.hasVision() && !impl_->model.elasticVision)
       ops::ImageEncoder::preparePipelines(impl_->backend, impl_->model.vision.tensors);
     end(id);
   } catch (...) {

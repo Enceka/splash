@@ -254,6 +254,22 @@ QwenTargetScratchBytes Qwen4Steps::allocatedBytes() const noexcept {
   return {prefill_.sizeBytes(), decode_.sizeBytes()};
 }
 
+uint64_t Qwen4Steps::releasePrefill() {
+  if (prefillReleased_) return 0;
+  backend_.releaseMemory(prefill_);
+  prefillReleased_ = true;
+  return prefill_.sizeBytes();
+}
+
+void Qwen4Steps::restorePrefill() {
+  if (!prefillReleased_) return;
+  backend_.restoreMemory(prefill_);
+  const Qwen4Scratch scratch = prefillScratch(0);
+  for (const metal::MetalBuffer &zeros : {scratch.zeros, scratch.normCounters})
+    std::memset(zeros.contents(), 0, zeros.sizeBytes());
+  prefillReleased_ = false;
+}
+
 Qwen4Scratch Qwen4Steps::prefillScratch(uint32_t index) const {
   if (index >= prefillChunks_) throw std::out_of_range("Qwen4 prefill chunk");
   Qwen4Scratch scratch{.scoreRows = prefillScoreRows(geometry_),

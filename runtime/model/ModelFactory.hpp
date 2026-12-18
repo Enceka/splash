@@ -64,6 +64,10 @@ struct LoadedModel final {
   ModelDescriptor descriptor;
   // The memory of every image the weights below are views of.
   std::shared_ptr<WeightImages> images;
+  // Elastic vision weights kept in their own WeightImages when experts stream:
+  // restored only while encoding an image and released immediately after.
+  std::shared_ptr<WeightImages> visionImages;
+  bool elasticVision = false;
   TargetWeights target;
   DFlashDraftWeights draft;
   VisionTowerWeights vision;

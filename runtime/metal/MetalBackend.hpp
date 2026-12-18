@@ -560,6 +560,7 @@ public:
   // from here on is counted, and logged once with its name, function
   // constants and time.
   void beginServing() noexcept;
+  [[nodiscard]] bool serving() const noexcept;
   [[nodiscard]] uint64_t pipelinesCreatedWhileServing() const noexcept;
 
   [[nodiscard]] MetalMemoryStats memoryStats() const noexcept;

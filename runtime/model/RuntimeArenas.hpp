@@ -580,9 +580,20 @@ public:
     uint64_t cursor = layout.bytes;
     for (uint32_t index = 0; index < sizes.size(); ++index) {
       if (sizes[index]) {
-        tensors_[index] = backend.view(base_, cursor, sizes[index]);
-        if (chunks_ > 1 && prefillGroupTensor(static_cast<PrefillTensor>(index)))
-          chunkViews_[index] = TargetArena::groupViews(backend, base_, cursor, sizes[index], chunks_);
+        const auto tensor = static_cast<PrefillTensor>(index);
+        if (tensor == PrefillTensor::TargetInverseFrequencies ||
+            tensor == PrefillTensor::DraftInverseFrequencies) {
+          // Keep tiny RoPE inverse frequency tables outside base_ so decode can
+          // read them while base_ is released during PrefillArena time-sharing.
+          tensors_[index] = backend.allocateBuffer(
+              sizes[index], metal::BufferStorage::Shared,
+              tensor == PrefillTensor::TargetInverseFrequencies ? "qwen-target-inv-freq"
+                                                                : "qwen-draft-inv-freq");
+        } else {
+          tensors_[index] = backend.view(base_, cursor, sizes[index]);
+          if (chunks_ > 1 && prefillGroupTensor(tensor))
+            chunkViews_[index] = TargetArena::groupViews(backend, base_, cursor, sizes[index], chunks_);
+        }
       }
       cursor += alignUp(sizes[index]);
     }
@@ -625,9 +636,25 @@ public:
   // carried tensors precede it and the persistent RoPE tables and linear
   // counters follow it. Both slots must fit without changing the arena.
   [[nodiscard]] metal::MetalBuffer borrowTarget(metal::MetalBackend &backend, uint64_t bytes, uint32_t slot) const {
-    if (!bytes || bytes > transientBytes_ / 2 || slot > 1)
+    if (released_ || timeShared_ || !bytes || bytes > transientBytes_ / 2 || slot > 1)
       return {};
     return backend.view(base_, transientBegin_ + slot * bytes, bytes);
+  }
+  void setTimeShared(bool enabled) noexcept { timeShared_ = enabled; }
+  [[nodiscard]] bool timeShared() const noexcept { return timeShared_; }
+  [[nodiscard]] bool released() const noexcept { return released_; }
+  uint64_t release(metal::MetalBackend &backend) {
+    if (released_) return 0;
+    backend.releaseMemory(base_);
+    released_ = true;
+    return bytes_;
+  }
+  void restore(metal::MetalBackend &backend) {
+    if (!released_) return;
+    backend.restoreMemory(base_);
+    if (const metal::MetalBuffer counters = get(PrefillTensor::LinearCounters))
+      std::memset(counters.contents(), 0, counters.sizeBytes());
+    released_ = false;
   }
   [[nodiscard]] uint32_t chunks() const noexcept { return chunks_; }
   // A group's scratch cell (PrefillTensor::GroupCell), whose views are empty
@@ -646,6 +673,8 @@ private:
   uint64_t bytes_ = 0;
   uint32_t chunks_ = 1;
   uint64_t transientBegin_ = 0, transientBytes_ = 0;
+  bool released_ = false;
+  bool timeShared_ = false;
   metal::MetalBuffer base_;
   TargetArena target_;
   std::array<metal::MetalBuffer, prefillTensorCount> tensors_{};
