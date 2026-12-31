@@ -3854,6 +3854,8 @@ std::shared_ptr<StateReservation> Runtime::reserveState(uint64_t requestId, uint
 bool Runtime::capturesInDecode() const noexcept { return impl_->capturesInDecode(); }
 
 std::shared_ptr<StateReservation> Runtime::borrowReply(uint64_t requestId) {
+  if (impl_->model.expertStore() != nullptr)
+    return {};
   const auto layout = impl_->states.layout();
   const uint64_t cell = layout.target.cachedCellBytes();
   if (!cell)
