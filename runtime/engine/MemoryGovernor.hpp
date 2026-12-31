@@ -147,6 +147,7 @@ public:
   void setReleased(bool released) noexcept { released_ = released; }
   // Counts in the charge what `bytes` returns: planned memory that waits for its use with nothing in it.
   void setUnheld(std::function<uint64_t()> bytes) { unheld_ = std::move(bytes); }
+  void setTransientVision(std::function<uint64_t()> bytes) { transientVision_ = std::move(bytes); }
   // For that memory: it is paid for already, and pays for nothing else.
   [[nodiscard]] metal::AllocationAdmission unheldAdmission() noexcept;
   [[nodiscard]] MemoryGovernorSnapshot snapshot() const noexcept;
@@ -250,6 +251,7 @@ private:
   uint64_t untrackedReserveBytes_ = 0;
   uint64_t hostHeldBytes_ = 0;
   std::function<uint64_t()> unheld_ = [] { return uint64_t{0}; };
+  std::function<uint64_t()> transientVision_ = [] { return uint64_t{0}; };
   uint64_t reservedBytes_ = 0;
   uint64_t deniedReservations_ = 0;
   MemoryPressure systemPressure_ = MemoryPressure::Normal;

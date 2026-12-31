@@ -105,7 +105,8 @@ StreamableWeights streamableWeights(const std::filesystem::path &root, const Mod
     result.loadedBytes += loraAdapterBytes(
         root / "lora", *descriptor.lora,
         std::visit([](const auto &layout) { return loraTargetShapes(layout); }, descriptor.target));
-  if (const auto vision = planVisionLoader(root, descriptor)) result.loadedBytes += vision->image().bytes;
+  if (!result.expertBytes)
+    if (const auto vision = planVisionLoader(root, descriptor)) result.loadedBytes += vision->image().bytes;
   return result;
 }
 

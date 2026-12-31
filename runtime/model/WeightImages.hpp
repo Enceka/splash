@@ -59,8 +59,12 @@ public:
   [[nodiscard]] uint64_t deferredBytes() const noexcept {
     return deferral_ == Deferral::Waits ? images_.back().buffer.sizeBytes() : 0;
   }
+  [[nodiscard]] uint64_t heldDeferredBytes() const noexcept {
+    return deferral_ == Deferral::Held ? images_.back().buffer.sizeBytes() : 0;
+  }
   // Leaves the image waiting, without memory, when its write throws.
   [[nodiscard]] metal::AllocationResult loadDeferred(const metal::AllocationAdmission &admit);
+  void releaseDeferred() noexcept;
   [[nodiscard]] const std::string &contentIdentity() const noexcept { return contentIdentity_; }
   [[nodiscard]] bool released() const noexcept override { return released_; }
   // Waits for an image being written.

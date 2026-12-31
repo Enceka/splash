@@ -139,7 +139,7 @@ struct ModelMemoryProfile final {
 
 struct EngineMemoryPolicy {
   // Metal's recommended working set is already safe, so only a small margin stays below it.
-  static constexpr uint64_t minimumWorkingSetMarginBytes = 1 * kGiB;
+  static constexpr uint64_t minimumWorkingSetMarginBytes = 512 * kMiB;
   static constexpr uint32_t workingSetMarginPercent = 2;
 
   [[nodiscard]] static constexpr uint64_t

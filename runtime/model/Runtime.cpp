@@ -524,12 +524,14 @@ struct Runtime::Impl {
         if (entry.use_count() > 1) held += bytes;
         else unit = bytes;
       }
+      // Cached image embeddings cost a full vision-tower encode to recompute, so keep them
+      // out of Stage::Rebuild under warning memory pressure (PR #1634).
       return {.name = "embeddings",
               .floorBytes = held,
               .currentBytes = runtime_.embeddingCacheBytes,
               .capBytes = runtime_.embeddingCacheBytes,
               .releaseUnitBytes = unit,
-              .rebuildOnly = true};
+              .rebuildOnly = false};
     }
     uint64_t release(uint64_t bytes) override {
       uint64_t released = 0;
@@ -939,11 +941,17 @@ struct Runtime::Impl {
     if (!bytes)
       return laneAdmission(stateLane, {});
     const AwakeClock::time_point started = AwakeClock::now();
-    if (!model.expertStore()->returnLoan(states.admission()))
+    const bool elastic = model.expertStore() != nullptr;
+    if (!elastic && !model.expertStore()->returnLoan(states.admission()))
       return laneAdmission(stateLane, metal::AllocationFailure::EngineBudget);
+    const metal::AllocationAdmission elasticAdmit =
+        [](uint64_t, const std::function<void()> &op) -> metal::AllocationResult {
+      op();
+      return {};
+    };
     metal::AllocationResult loaded;
     try {
-      loaded = model.images->loadDeferred(admitDeferred);
+      loaded = model.images->loadDeferred(elastic ? elasticAdmit : admitDeferred);
     } catch (const metal::MetalBackendError &) {
       throw;
     } catch (const std::runtime_error &error) {
@@ -951,7 +959,7 @@ struct Runtime::Impl {
       return {{}, StateFailure::VisionUnreadable};
     }
     if (loaded)
-      logLine("Vision tower loaded for the first image, ", bytes >> 20, " MiB in ",
+      logLine("Vision tower loaded on demand, ", bytes >> 20, " MiB in ",
               std::chrono::duration_cast<std::chrono::milliseconds>(AwakeClock::now() - started).count(), " ms.");
     return laneAdmission(stateLane, loaded);
   }
@@ -3347,6 +3355,10 @@ std::unique_ptr<ModelBatchTicket> Runtime::encodeImages(std::span<const BatchIte
       image.rows->encoded = image.blocks == depth;
     const Image &last = images.back();
     impl->partEncoded = last.rows->encoded ? Impl::PartEncoded{} : Impl::PartEncoded{last.rows, encoder, last.blocks};
+    if (impl->model.expertStore() != nullptr && impl->model.images &&
+        !impl->backend.commandInFlight() && impl->visionIdle()) {
+      impl->model.images->releaseDeferred();
+    }
     impl->encodeRate = timing.gpuSeconds * 1e3 / products;
     impl->counters.totalPrefillWallSeconds += timing.wallSeconds;
     impl->counters.totalPrefillGpuSeconds += timing.gpuSeconds;

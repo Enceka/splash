@@ -133,7 +133,7 @@ static LoadedModel loadPlannedModel(metal::MetalBackend &backend,
   const auto vision = planVisionLoader(root, result.descriptor);
   DraftCheckpointLoader draft(backend, images, root / "draft", result.descriptor.draft);
   result.target =
-      loadTarget(backend, images, root, result.descriptor, options, vision ? vision->imagePlan().bytes : 0);
+      loadTarget(backend, images, root, result.descriptor, options, 0);
   const ExpertStore *experts = result.expertStore();
   if (experts)
     std::visit([&](auto &weights) { weights.actualAllocatedBytes -= experts->stats().loanBytes; }, result.target);

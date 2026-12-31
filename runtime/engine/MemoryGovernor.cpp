@@ -184,14 +184,18 @@ MemoryGovernor::MemoryGovernor(metal::MetalBackend &backend, const EngineMemoryB
 
 uint64_t MemoryGovernor::chargedBytes() const noexcept {
   const metal::MetalMemoryStats memory = backend_.memoryStats();
+  const uint64_t transient = transientVision_();
   // The rest of the device's footprint is charged only where it exceeds the untracked reserve.
   const uint64_t accounted = saturatingAdd(memory.allocatedBytes, untrackedReserveBytes_);
-  return saturatingAdd(std::max(accounted, memory.deviceCurrentAllocatedBytes),
-                       hostHeldBytes_ + unheld_());
+  const uint64_t gross = saturatingAdd(std::max(accounted, memory.deviceCurrentAllocatedBytes),
+                                       hostHeldBytes_ + unheld_());
+  return gross > transient ? gross - transient : 0;
 }
 
 int64_t MemoryGovernor::ownBytes() const noexcept {
-  return static_cast<int64_t>(backend_.memoryStats().allocatedBytes + unheld_());
+  const uint64_t transient = transientVision_();
+  const uint64_t gross = backend_.memoryStats().allocatedBytes + unheld_();
+  return static_cast<int64_t>(gross > transient ? gross - transient : 0);
 }
 
 std::optional<HostMemory> MemoryGovernor::sampleHost() const noexcept {

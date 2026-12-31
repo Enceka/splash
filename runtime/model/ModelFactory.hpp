@@ -99,8 +99,9 @@ struct LoadedModel final {
     return std::visit([](const auto &weights) -> ExpertStore * { return weights.experts.get(); }, target);
   }
   [[nodiscard]] uint64_t unheldVisionBytes() const {
+    if (expertStore() != nullptr) return 0;
     if (!images || !images->deferredBytes()) return 0;
-    return images->deferredBytes() - expertStore()->stats().loanBytes;
+    return images->deferredBytes();
   }
   // Null unless a table streams.
   [[nodiscard]] SparseRowStore *streamedTable() const noexcept {

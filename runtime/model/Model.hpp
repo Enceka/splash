@@ -711,8 +711,8 @@ struct ModelMemoryPlan final {
 };
 
 // Counted before a model loads.
-inline constexpr uint64_t kPipelineReserveBytes = 256ULL << 20;
-inline constexpr uint64_t kRuntimeOverheadReserveBytes = 512ULL << 20;
+inline constexpr uint64_t kPipelineReserveBytes = 192ULL << 20;
+inline constexpr uint64_t kRuntimeOverheadReserveBytes = 256ULL << 20;
 // An upper bound of the lookup index's host bytes per token, with room for its vectors to reallocate.
 inline constexpr uint64_t kLookupIndexTokenBytes = 89;
 

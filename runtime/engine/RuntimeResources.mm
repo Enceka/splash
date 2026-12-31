@@ -537,6 +537,9 @@ RuntimeResources::RuntimeResources(const RuntimeResourcesConfig &config, std::un
   if (memory.allocatedBytes > budget.hardBudgetBytes || memory.deviceCurrentAllocatedBytes > budget.hardBudgetBytes)
     throw std::runtime_error("base Metal allocation exceeds immutable hard budget");
   memoryGovernor_->setUnheld([this] { return model_.unheldVisionBytes(); });
+  memoryGovernor_->setTransientVision([this] {
+    return (model_.expertStore() && model_.images) ? model_.images->heldDeferredBytes() : uint64_t{0};
+  });
   if (aneFfn.outcome.kind == AneFfnOutcome::Kind::Pending) aneFfnPending_ = std::move(aneFfn);
 }
 
@@ -903,7 +906,7 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
     table->commit();
   weights = {.targetWeightsBytes = loaded.targetActualAllocatedBytes(),
              .draftWeightsBytes = loaded.draft.actualAllocatedBytes,
-             .visionWeightsBytes = loaded.vision.actualAllocatedBytes,
+             .visionWeightsBytes = loaded.expertStore() ? 0 : loaded.vision.actualAllocatedBytes,
              .streamedTableBytes = loaded.streamedTable() ? loaded.streamedTable()->committedBytes() : 0};
   // The store's chunks above the floor it starts at, now, so that the host checks of its growth see it whole.
   if (const model::ExpertStore *store = loaded.expertStore()) {
@@ -1174,7 +1177,8 @@ ActualMemoryReport RuntimeResources::actualMemoryReport(
   ActualMemoryReport report;
   report.targetWeightsBytes = model_.targetActualAllocatedBytes();
   report.draftWeightsBytes = model_.draft.actualAllocatedBytes;
-  report.visionWeightsBytes = model_.vision.actualAllocatedBytes - model_.unheldVisionBytes();
+  report.visionWeightsBytes =
+      model_.expertStore() ? 0 : (model_.vision.actualAllocatedBytes - model_.unheldVisionBytes());
   report.stateAllocatedBytes = modelMemory.stateActualAllocatedBytes;
   report.sharedPrefillBytes = modelMemory.sharedPrefillActualAllocatedBytes;
   report.sharedDecodeBytes = modelMemory.sharedDecodeActualAllocatedBytes;

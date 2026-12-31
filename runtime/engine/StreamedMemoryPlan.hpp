@@ -48,7 +48,7 @@ struct StreamedMemoryInputs final {
 };
 
 // The share of its slots that an automatic expert store keeps however short memory is, where nothing is lent to it.
-inline constexpr double kExpertFloorShare = 0.85;
+inline constexpr double kExpertFloorShare = 1.0;
 
 // Zero for a part loaded whole or absent.
 struct StreamedMemoryPlan final {
