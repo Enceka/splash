@@ -218,7 +218,13 @@ void Qwen4Steps::writeConstants() const {
   // An adapted shared expert adds its output to `zeros`, and the mix norms count from zero.
   for (const Qwen4Scratch &scratch : {prefillScratch(0), verifyScratch(geometry_.stepStorageRows())})
     for (const metal::MetalBuffer &zeros : {scratch.zeros, scratch.normCounters})
-      if (zeros) std::memset(zeros.contents(), 0, zeros.sizeBytes());
+      if (zeros && zeros.contents()) std::memset(zeros.contents(), 0, zeros.sizeBytes());
+}
+
+void Qwen4Steps::writePrefillConstants() const {
+  const Qwen4Scratch scratch = prefillScratch(0);
+  for (const metal::MetalBuffer &zeros : {scratch.zeros, scratch.normCounters})
+    if (zeros && zeros.contents()) std::memset(zeros.contents(), 0, zeros.sizeBytes());
 }
 
 QwenTargetScratchBytes Qwen4Steps::scratchBytes(const QwenTargetGeometry &geometry, uint64_t tableRowBytes,

@@ -2436,6 +2436,11 @@ MetalBuffer MetalBackend::wrapSharedMemory(void *address, uint64_t bytes,
     return MetalBuffer(std::move(result));
 }
 
+bool MetalBackend::isReleased(const MetalBuffer &buffer) const noexcept {
+    if (!buffer) return false;
+    return !impl_->baseAllocation(buffer).buffer;
+}
+
 void MetalBackend::releaseMemory(const MetalBuffer &buffer) {
     MetalAllocation &allocation = impl_->baseAllocation(buffer);
     if (allocation.owner)

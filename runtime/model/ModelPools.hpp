@@ -26,20 +26,23 @@ template <class ReleaseOne> uint64_t releaseUnits(uint64_t bytes, ReleaseOne rel
 // The store of streamed experts. A unit is an elastic chunk. Released while idle, it holds nothing, not even its floor.
 class ExpertStorePool final : public ElasticPool {
 public:
-  explicit ExpertStorePool(ExpertStore &store) noexcept : store_(store) {}
+  explicit ExpertStorePool(ExpertStore &store, std::function<bool()> pinFloor = {}) noexcept
+      : store_(store), pinFloor_(std::move(pinFloor)) {}
 
   [[nodiscard]] PoolState state() const override {
     const ExpertStoreStats stats = store_.stats();
+    const bool pinned = pinFloor_ && pinFloor_();
     return {.name = "experts",
-            .floorBytes = stats.liveBytes ? stats.floorBytes : 0,
+            .floorBytes = stats.liveBytes ? (pinned ? stats.liveBytes : stats.floorBytes) : 0,
             .currentBytes = stats.liveBytes,
             .capBytes = stats.capBytes,
-            .releaseUnitBytes = stats.releaseUnits.empty() ? 0 : stats.releaseUnits.front(),
-            .releaseUnits = stats.releaseUnits,
+            .releaseUnitBytes = (pinned || stats.releaseUnits.empty()) ? 0 : stats.releaseUnits.front(),
+            .releaseUnits = pinned ? std::vector<uint64_t>{} : stats.releaseUnits,
             .growUnitBytes = stats.growUnitBytes,
             .lent = stats.lent};
   }
   uint64_t release(uint64_t bytes) override {
+    if (pinFloor_ && pinFloor_()) return 0;
     return releaseUnits(bytes, [this] { return store_.releaseAboveFloor(); });
   }
   metal::AllocationResult grow(const metal::AllocationAdmission &admit) override {
@@ -48,6 +51,7 @@ public:
 
 private:
   ExpertStore &store_;
+  std::function<bool()> pinFloor_;
 };
 
 // The hot block cache of spilled K/V. A unit is an extent; the floor is that of the lanes decoding over Index pages.

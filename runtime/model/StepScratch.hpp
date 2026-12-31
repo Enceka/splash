@@ -22,14 +22,21 @@ public:
 
   void release() override {
     if (released_) return;
-    for (const metal::MetalBuffer &buffer : buffers_) backend_.releaseMemory(buffer);
+    for (const metal::MetalBuffer &buffer : buffers_) {
+      if (buffer && !backend_.isReleased(buffer)) backend_.releaseMemory(buffer);
+    }
     released_ = true;
   }
 
   // All of it or none.
   [[nodiscard]] bool restore(const metal::AllocationAdmission &admit) override {
     if (!released_) throw std::logic_error("step scratch is not released");
-    backend_.restoreMemory(buffers_, admit, "the step scratch");
+    std::vector<metal::MetalBuffer> toRestore;
+    toRestore.reserve(buffers_.size());
+    for (const metal::MetalBuffer &buffer : buffers_) {
+      if (buffer && backend_.isReleased(buffer)) toRestore.push_back(buffer);
+    }
+    if (!toRestore.empty()) backend_.restoreMemory(toRestore, admit, "the step scratch");
     write_();
     released_ = false;
     return true;

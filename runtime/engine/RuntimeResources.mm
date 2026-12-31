@@ -875,11 +875,18 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
   try {
     const auto started = AwakeClock::now();
     backend->restartPeaks();
+    uint64_t expertLentBytes = stores.expertLentBytes;
+    if (stores.expertBytes > 0) {
+      const uint64_t prefillBytes = runtimeWith(stores, config.lanes, false).sharedPrefillPlannedAllocatedBytes;
+      constexpr uint64_t kTimeShareCushion = 32ULL << 20;
+      if (prefillBytes > kTimeShareCushion)
+        expertLentBytes = std::max(expertLentBytes, prefillBytes - kTimeShareCushion);
+    }
     loaded = model::loadModel(*backend, config.modelRoot, config.model,
                               {.streamedTableBytes = stores.tableBytes,
                                .tableFileCache = config.pleFileCache,
                                .expertMemoryBytes = stores.expertBytes,
-                               .expertLentBytes = stores.expertLentBytes,
+                               .expertLentBytes = expertLentBytes,
                                .expertFloorShare = stores.expertFloorShare,
                                .expertFileCache = config.expertFileCache,
                                .readers = readers,

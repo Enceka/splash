@@ -308,6 +308,7 @@ public:
   [[nodiscard]] SharedEvent newSharedEvent();
 
   // Only while no command is in flight. A restore changes the views' GPU address and leaves the contents undefined.
+  [[nodiscard]] bool isReleased(const MetalBuffer &buffer) const noexcept;
   void releaseMemory(const MetalBuffer &buffer);
   void restoreMemory(const MetalBuffer &buffer);
   // All of them or none. Throws MetalAllocationError, naming `what`, when the admission is refused.

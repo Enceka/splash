@@ -115,6 +115,10 @@ std::vector<metal::MetalBuffer> Qwen4ExpTarget::scratchBuffers() const { return 
 
 void Qwen4ExpTarget::writeScratchConstants() { steps_.writeConstants(); }
 
+metal::MetalBuffer Qwen4ExpTarget::prefillScratchBuffer() const noexcept { return steps_.prefillBuffer(); }
+
+void Qwen4ExpTarget::writePrefillConstants() const { steps_.writePrefillConstants(); }
+
 std::vector<uint32_t> Qwen4ExpTarget::verifyTableRows(const ops::LaneRows &rows) const {
   return steps_.verifyPleRows(rows);
 }

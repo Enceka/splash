@@ -695,7 +695,7 @@ struct Runtime::Impl {
     if (states.stagingState().currentBytes)
       pools.push_back(&stateStagingPool);
     if (ExpertStore *store = model.expertStore())
-      pools.push_back(&expertPool.emplace(*store));
+      pools.push_back(&expertPool.emplace(*store, [this] { return backend.isReleased(prefillArena->buffer()); }));
     if (blockCache) {
       pools.push_back(&hotBlocksPool.emplace(*blockCache));
       pools.push_back(&stagingPool);
@@ -1066,6 +1066,51 @@ struct Runtime::Impl {
       const std::shared_ptr<ImageRows> rows = entry.second.lock();
       return rows && !rows->encoded;
     });
+  }
+
+  void enterDecodeTimeShare() {
+    ExpertStore *store = model.expertStore();
+    if (!store || replyDraft || backend.commandInFlight()) return;
+    const MetalBuffer prefillBuf = prefillArena->buffer();
+    if (!prefillBuf || backend.isReleased(prefillBuf)) return;
+    uint64_t freed = 0;
+    backend.releaseMemory(prefillBuf);
+    freed += prefillBuf.sizeBytes();
+    if (const MetalBuffer targetPrefill = targetModel->prefillScratchBuffer();
+        targetPrefill && !backend.isReleased(targetPrefill)) {
+      backend.releaseMemory(targetPrefill);
+      freed += targetPrefill.sizeBytes();
+    }
+    const metal::AllocationAdmission directAdmit =
+        [](uint64_t, const std::function<void()> &op) -> metal::AllocationResult {
+      op();
+      return {};
+    };
+    while (store->stats().chunks < store->stats().capChunks && store->growTowardCap(directAdmit)) {}
+    const ExpertStoreStats stats = store->stats();
+    logLine("Time-shared PrefillArena -> ExpertStore: released ", freed >> 20, " MiB prefill, ",
+            stats.chunks, "/", stats.capChunks, " expert chunks live (", stats.slots, " slots, ",
+            stats.liveBytes >> 20, " MiB).");
+  }
+
+  void ensurePrefillResident() {
+    const MetalBuffer prefillBuf = prefillArena->buffer();
+    const MetalBuffer targetPrefill = targetModel->prefillScratchBuffer();
+    const bool needArena = prefillBuf && backend.isReleased(prefillBuf);
+    const bool needTarget = targetPrefill && backend.isReleased(targetPrefill);
+    if (!needArena && !needTarget) return;
+    backend.settleTail();
+    if (ExpertStore *store = model.expertStore()) {
+      while (store->releaseAboveFloor() > 0) {}
+    }
+    if (needArena) {
+      backend.restoreMemory(prefillBuf);
+      prefillArena->writeConstants(geometry);
+    }
+    if (needTarget) {
+      backend.restoreMemory(targetPrefill);
+      targetModel->writePrefillConstants();
+    }
   }
 
   // Whether the item's rows reach the image, which is not encoded.
@@ -3391,6 +3436,7 @@ Runtime::prefillAsync(const BatchPlan &plan,
   impl_->requireCommand(plan, items);
   validatePlan(plan, items, WorkKind::Prefill);
   impl_->replyDraft.reset();
+  impl_->ensurePrefillResident();
   if (plan.decodeStage != DecodeStage::Regular) {
     throw std::invalid_argument("Qwen prefill cannot resume a mask plan");
   }
@@ -3610,8 +3656,12 @@ Runtime::decodeAsync(const BatchPlan &plan,
   // Wait for a tail this cycle does not continue before writing what it reads.
   const Impl::DraftLayers layers =
       impl_->continuesDraftAhead(items) ? Impl::DraftLayers::RanAhead : Impl::DraftLayers::Run;
-  if (layers == Impl::DraftLayers::Run)
+  if (layers == Impl::DraftLayers::Run) {
     impl_->backend.settleTail();
+    if (!items.empty() &&
+        items[0].requestId < std::numeric_limits<uint64_t>::max() - ExecutionLimits::maximumBatchWidth)
+      impl_->enterDecodeTimeShare();
+  }
 
   const uint32_t width = static_cast<uint32_t>(items.size());
   std::vector<Impl::DecodeLaneResult> lanes(width);
@@ -4099,6 +4149,7 @@ std::string Runtime::activationsDescription(uint32_t contextTokens) const {
 }
 
 WarmupStepResult Runtime::warmupPrefill(uint32_t rows, PrefillWarmup warmup) {
+  impl_->ensurePrefillResident();
   if (!rows || rows > (warmup == PrefillWarmup::PipelinesOnly ? impl_->geometry.target.expertRows : kPrefillRows))
     throw std::invalid_argument("invalid prefill warmup row count");
   // Create the vision tower's pipelines without an image, so that the first image does not stall serving. Do it
@@ -4465,7 +4516,13 @@ WarmupStepResult Runtime::warmupCompositeStateRestore() {
 
 ModelMemoryActual Runtime::actualRuntimeMemory() const {
   const QwenTargetScratchBytes target = impl_->targetModel->allocatedScratchBytes();
-  return {impl_->states.actualAllocatedBytes(), impl_->prefillArena->bytes() + target.prefill,
+  const uint64_t arenaBytes = impl_->backend.isReleased(impl_->prefillArena->buffer())
+                                  ? 0
+                                  : impl_->prefillArena->bytes();
+  const MetalBuffer targetPrefill = impl_->targetModel->prefillScratchBuffer();
+  const uint64_t targetPrefillBytes =
+      (targetPrefill && impl_->backend.isReleased(targetPrefill)) ? 0 : target.prefill;
+  return {impl_->states.actualAllocatedBytes(), arenaBytes + targetPrefillBytes,
           impl_->decodeArena->bytes() + target.decode, impl_->states.stagingBytes()};
 }
 
@@ -4475,6 +4532,7 @@ void Runtime::setAneFfn(ops::AneFfn *split) {
 }
 
 void Runtime::withPrefillFfn(const PrefillFfnUse &use) {
+  impl_->ensurePrefillResident();
   const QwenTargetPrefillBuffers buffers = prefillBuffers(*impl_->prefillArena, 0);
   use(buffers.ffn(), buffers.hidden);
 }

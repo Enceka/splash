@@ -90,7 +90,9 @@ public:
   [[nodiscard]] QwenTargetScratchBytes allocatedBytes() const noexcept;
   // Call writeConstants again after the buffers' memory was released and came back.
   [[nodiscard]] std::vector<metal::MetalBuffer> buffers() const;
+  [[nodiscard]] metal::MetalBuffer prefillBuffer() const noexcept { return prefill_; }
   void writeConstants() const;
+  void writePrefillConstants() const;
 
   // `transient` views the arena's memory for it; without one those tensors are empty. No row lies at `end` or past it.
   [[nodiscard]] Qwen4Scratch prefillScratch(uint32_t index, const metal::MetalBuffer &transient = {},

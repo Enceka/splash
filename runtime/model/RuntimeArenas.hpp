@@ -488,6 +488,16 @@ public:
                 const ops::ExecutionPlans &operators)
       : layout_(prefillArenaLayout(geometry, operators)),
         base_(backend.allocateBuffer(layout_.bytes, metal::BufferStorage::Shared, "qwen-shared-prefill")),
+        targetInvFreq_(layout_.sizes[static_cast<size_t>(PrefillTensor::TargetInverseFrequencies)]
+                           ? backend.allocateBuffer(
+                                 layout_.sizes[static_cast<size_t>(PrefillTensor::TargetInverseFrequencies)],
+                                 metal::BufferStorage::Shared, "qwen-target-inv-freq")
+                           : metal::MetalBuffer{}),
+        draftInvFreq_(layout_.sizes[static_cast<size_t>(PrefillTensor::DraftInverseFrequencies)]
+                          ? backend.allocateBuffer(
+                                layout_.sizes[static_cast<size_t>(PrefillTensor::DraftInverseFrequencies)],
+                                metal::BufferStorage::Shared, "qwen-draft-inv-freq")
+                          : metal::MetalBuffer{}),
         target_(backend, base_, geometry.target, prefillTargetRows(geometry, operators)),
         tensors_(backend, base_, layout_, geometry.prefillChunks, prefillGroupTensor) {
     if (geometry.prefillChunks > 1)
@@ -512,16 +522,23 @@ public:
     rotaryInverseFrequencies(geometry.draft.rotaryTheta, geometry.draftRotaryPairs(), {},
                              {draft, geometry.draftRotaryPairs()});
     // Split projections return their counters to zero; they start there.
-    if (const metal::MetalBuffer counters = get(PrefillTensor::LinearCounters))
+    if (const metal::MetalBuffer counters = get(PrefillTensor::LinearCounters);
+        counters && counters.contents())
       std::memset(counters.contents(), 0, counters.sizeBytes());
   }
 
   [[nodiscard]] metal::MetalBuffer get(PrefillTensor tensor, uint32_t chunk) const {
     return tensors_.get(tensor, chunk);
   }
-  [[nodiscard]] metal::MetalBuffer get(PrefillTensor tensor) const { return tensors_.get(tensor); }
+  [[nodiscard]] metal::MetalBuffer get(PrefillTensor tensor) const {
+    if (tensor == PrefillTensor::TargetInverseFrequencies) return targetInvFreq_;
+    if (tensor == PrefillTensor::DraftInverseFrequencies) return draftInvFreq_;
+    return tensors_.get(tensor);
+  }
   // Lends decode one of two slots of the transient workspace; a prompt drops the loan first. Empty if both do not fit.
   [[nodiscard]] metal::MetalBuffer borrowTarget(metal::MetalBackend &backend, uint64_t bytes, uint32_t slot) const {
+    if (backend.isReleased(base_))
+      return {};
     const TargetArenaLayout &target = layout_.target;
     if (!bytes || bytes > (target.bytes - target.carriedBytes) / 2 || slot > 1)
       return {};
@@ -537,6 +554,8 @@ public:
 private:
   PrefillArenaLayout layout_;
   metal::MetalBuffer base_;
+  metal::MetalBuffer targetInvFreq_;
+  metal::MetalBuffer draftInvFreq_;
   TargetArena target_;
   ArenaTensors<PrefillTensor> tensors_;
   std::optional<GdnParityBuffers> groupCell_;

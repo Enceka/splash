@@ -425,6 +425,8 @@ public:
   // Whole buffers. The constants are written again whenever the step scratch took their memory back.
   [[nodiscard]] virtual std::vector<metal::MetalBuffer> scratchBuffers() const;
   virtual void writeScratchConstants();
+  [[nodiscard]] virtual metal::MetalBuffer prefillScratchBuffer() const noexcept { return {}; }
+  virtual void writePrefillConstants() const {}
 
   [[nodiscard]] const ops::Projection &
   vocabularyProjection() const noexcept;
